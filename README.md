@@ -1,5 +1,8 @@
 # logwatcher
 
+[![CI](https://github.com/dkupratis-debug/log-watcher/actions/workflows/ci.yml/badge.svg)](https://github.com/dkupratis-debug/log-watcher/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 `logwatcher` reads application logs and reports an error that suddenly bursts. A file can also be full of errors that have been noisy the whole time. The tool separates those two cases, so a burst is visible on its own.
 
 Parsing, spike detection, a text and JSON report, and follow mode are implemented. The runtime is the Python standard library only. New-pattern detection is listed under [What's next](#whats-next).
