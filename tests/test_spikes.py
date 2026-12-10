@@ -343,6 +343,7 @@ def test_naive_and_utc_timestamps_share_a_window() -> None:
     assert report.spikes[0].count == 3
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Requires time.tzset")
 def test_naive_timestamp_is_not_read_as_local_time() -> None:
     old = os.environ.get("TZ")
     os.environ["TZ"] = "America/New_York"

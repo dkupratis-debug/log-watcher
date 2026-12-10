@@ -328,7 +328,12 @@ def test_scan_refuses_to_overwrite_its_log(
     original = "2024-03-01T12:00:00Z ERROR keep\n"
     path.write_text(original, encoding="utf-8")
     link = tmp_path / "alias.log"
-    link.symlink_to(path)
+    try:
+        link.symlink_to(path)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("This Windows process cannot create symlinks")
     assert main([str(path), "-o", str(link)]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
