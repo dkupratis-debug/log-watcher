@@ -13,7 +13,7 @@ from logwatcher.__main__ import main
 
 
 def test_package_imports() -> None:
-    assert logwatcher.__version__ == "0.1.0"
+    assert logwatcher.__version__ == "1.0.0"
 
 
 def test_console_script_declared() -> None:
