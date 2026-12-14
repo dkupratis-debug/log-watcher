@@ -48,7 +48,7 @@ The window, the minimum count, and the multiplier are arguments of `detect_spike
 - The Python standard library only, at runtime. There are no runtime dependencies.
 - setuptools builds the package.
 - pytest and ruff are the development tools. They are installed with the `dev` extra.
-- GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on `ubuntu-latest` for every push and pull request. It installs the package with the dev extra, then runs `ruff check .` and `pytest`, once per Python version in the matrix.
+- GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on Ubuntu and Windows for every push and pull request. It installs the package with the dev extra, then runs `ruff check .` and `pytest` on Python 3.11 and 3.12.
 
 ## Install
 

@@ -572,7 +572,12 @@ def test_follow_refuses_a_symlink_to_the_log(
     path = tmp_path / "app.log"
     path.write_text(_error(0, "keep") + "\n", encoding="utf-8")
     link = tmp_path / "alias.log"
-    link.symlink_to(path)
+    try:
+        link.symlink_to(path)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("This Windows process cannot create symlinks")
     assert _refuse_output(path, link) == 2
     assert capsys.readouterr().err.startswith("logwatcher: ")
 
@@ -592,11 +597,12 @@ def test_follow_refuses_a_hard_link_to_the_log(
 def test_follow_refuses_a_relative_alias_of_the_log(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     path = tmp_path / "app.log"
     path.write_text(_error(0, "keep") + "\n", encoding="utf-8")
-    relative = Path(os.path.relpath(path))
-    assert _refuse_output(path.resolve(), relative) == 2
+    monkeypatch.chdir(tmp_path)
+    assert _refuse_output(path.resolve(), Path(path.name)) == 2
     assert capsys.readouterr().err.startswith("logwatcher: ")
 
 
@@ -631,11 +637,11 @@ def test_follow_json_flag_on_the_command(
     assert payload["message"] == "disk full"
 
 
-def test_file_tail_closes_its_handle(tmp_path: Path) -> None:
+def test_file_tail_close_resets_the_stream(tmp_path: Path) -> None:
     path = tmp_path / "app.log"
     path.write_text(_error(0, "line") + "\n", encoding="utf-8")
     tail = FileTail(path, from_start=True)
     assert tail.poll() == [_error(0, "line")]
     tail.close()
-    # close() drops the handle. A later poll opens the path again.
+    # A later poll starts from the beginning again.
     assert tail.poll() == [_error(0, "line")]

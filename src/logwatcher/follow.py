@@ -71,35 +71,47 @@ class FileTail:
         # missing, or it disappears before the first read, the bytes that
         # show up later are new and should not be skipped.
         self._start_at_end = not from_start and self.path.is_file()
-        self._file: BinaryIO | None = None
-        self._inode: int | None = None
-        self._device: int | None = None
+        self._identity: tuple[int, int] | None = None
+        self._position = 0
         self._partial = ""
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._head = b""
-        self._has_head = False
         self._saw_file = False
         self._reset = False
 
     def poll(self) -> list[str]:
         """Return newly completed lines, possibly none."""
-        self._sync()
-        if self._file is None:
+        try:
+            opened = self.path.open("rb")
+        except FileNotFoundError:
+            self._start_at_end = False
+            self.close()
             return []
-        chunk = self._file.read()
-        if not chunk:
+        except PermissionError as exc:
+            if not self._saw_file:
+                raise PermissionError(f"Cannot read log file: {self.path}") from exc
+            self.close()
             return []
-        # An empty file snapshots a zero-byte prefix. Comparing that many
-        # bytes can never see a later rewrite, so once the file has grown,
-        # replace the short snapshot with the bytes now at the start.
-        if len(self._head) < _HEAD_BYTES:
-            self._remember_prefix(self._file)
+
+        # Windows can deny replacements while a file is open. Keep the stream
+        # state in memory and release the file handle before the next poll.
+        with opened:
+            self._sync(opened)
+            chunk = opened.read()
+            self._position = opened.tell()
+            if chunk and len(self._head) < _HEAD_BYTES:
+                opened.seek(0)
+                self._head = opened.read(_HEAD_BYTES)
         text = self._decoder.decode(chunk)
         return self._completed_lines(text)
 
     def close(self) -> None:
-        """Close the file if it is open."""
-        self._close_file()
+        """Forget the current stream so a later poll reads it again."""
+        self._identity = None
+        self._position = 0
+        self._partial = ""
+        self._decoder.reset()
+        self._head = b""
 
     def take_reset(self) -> bool:
         """Return whether the file was replaced or truncated since last time.
@@ -112,104 +124,27 @@ class FileTail:
         self._reset = False
         return happened
 
-    def _sync(self) -> None:
-        """Reopen or rewind when the path no longer matches what we read."""
-        try:
-            stat = self.path.stat()
-        except FileNotFoundError:
-            # The name is gone. The next file to appear at this path is a
-            # new file, including the case where we had not opened it yet.
-            self._start_at_end = False
-            self._close_file()
-            return
-        except PermissionError as exc:
-            if not self._saw_file:
-                raise PermissionError(f"Cannot read log file: {self.path}") from exc
-            self._close_file()
-            return
-
-        replaced = (
-            self._file is None
-            or stat.st_ino != self._inode
-            or stat.st_dev != self._device
-        )
-        if replaced:
-            self._open(at_end=self._start_at_end)
-            return
-        assert self._file is not None
-        if stat.st_size < self._file.tell():
-            self._rewind()
-            return
-        if self._prefix_changed():
-            self._rewind()
-
-    def _open(self, *, at_end: bool) -> None:
-        """Open ``path`` and remember its identity. Missing is not an error."""
-        # A second open is a new file at the same path. The first open is
-        # just the start of the stream.
-        replaced = self._saw_file
-        self._close_file()
-        try:
-            opened = self.path.open("rb")
-        except FileNotFoundError:
-            self._start_at_end = False
-            return
-        except PermissionError as exc:
-            if not self._saw_file:
-                raise PermissionError(f"Cannot read log file: {self.path}") from exc
-            return
-        try:
-            stat = os.fstat(opened.fileno())
-            if at_end:
-                opened.seek(0, os.SEEK_END)
-            self._remember_prefix(opened)
-        except OSError:
-            opened.close()
-            raise
-        self._file = opened
-        self._inode = stat.st_ino
-        self._device = stat.st_dev
-        self._partial = ""
-        self._decoder.reset()
+    def _sync(self, opened: BinaryIO) -> None:
+        """Seek to the previous offset or start reading a new stream."""
+        stat = os.fstat(opened.fileno())
+        identity = (stat.st_dev, stat.st_ino)
+        head = opened.read(_HEAD_BYTES)
+        # The prefix also detects files that were rewritten and grew past our
+        # previous offset before we had a chance to observe the truncation.
+        if (
+            identity != self._identity
+            or stat.st_size < self._position
+            or not head.startswith(self._head)
+        ):
+            self._position = opened.seek(0, os.SEEK_END) if self._start_at_end else 0
+            self._partial = ""
+            self._decoder.reset()
+            self._reset |= self._saw_file
+        self._identity = identity
+        self._head = head
         self._saw_file = True
         self._start_at_end = False
-        if replaced:
-            self._reset = True
-
-    def _rewind(self) -> None:
-        """Read the same file again from the start."""
-        assert self._file is not None
-        self._file.seek(0)
-        self._partial = ""
-        self._decoder.reset()
-        self._remember_prefix(self._file)
-        self._reset = True
-
-    def _remember_prefix(self, opened: BinaryIO) -> None:
-        """Store the leading bytes, then seek back to where reading was."""
-        position = opened.tell()
-        opened.seek(0)
-        self._head = opened.read(_HEAD_BYTES)
-        opened.seek(position)
-        self._has_head = True
-
-    def _prefix_changed(self) -> bool:
-        """True when the leading bytes are not the ones we started reading.
-
-        Appending leaves the prefix in place. A rewrite that is already
-        larger than our offset still changes the prefix, which is how a
-        truncation we did not poll in time is noticed. The snapshot grows
-        with the file, up to ``_HEAD_BYTES``, so a log that started empty
-        is not compared as zero bytes after the first lines arrive.
-        """
-        assert self._file is not None
-        if not self._has_head:
-            return False
-        position = self._file.tell()
-        self._file.seek(0)
-        head = self._file.read(len(self._head))
-        self._file.seek(position)
-        return head != self._head
+        opened.seek(self._position)
 
     def _completed_lines(self, text: str) -> list[str]:
         """Split ``text`` on newlines and keep an unfinished tail."""
@@ -218,18 +153,6 @@ class FileTail:
         parts = (self._partial + text).split("\n")
         self._partial = parts.pop()
         return [part[:-1] if part.endswith("\r") else part for part in parts]
-
-    def _close_file(self) -> None:
-        if self._file is not None:
-            self._file.close()
-            self._file = None
-        self._inode = None
-        self._device = None
-        self._partial = ""
-        self._decoder.reset()
-        self._head = b""
-        self._has_head = False
-
 
 class _State:
     """Records seen so far, and which findings were already printed."""
