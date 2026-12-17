@@ -7,6 +7,62 @@
 
 Parsing, spike detection, a text and JSON report, and follow mode are implemented. The runtime is the Python standard library only. New-pattern detection is listed under [What's next](#whats-next).
 
+It was built by AI coding agents that Dave Kupratis directed. He scoped the work, reviewed the pull requests, and verified it through tests and CI.
+
+## Demo
+
+![logwatcher follow on a fictional sample.log: connection refused lines arrive, a spike is flagged at count 3 with baseline median 1.0 for the window starting 2024-03-01T12:05:00+00:00, then the file is replaced and follow prints worker restarted from the new file without repeating the earlier lines. The amber word replaced is a label in the recording, not program output.](docs/demo.gif)
+
+The clip runs for 12 seconds. `sample.log` is fictional. One `connection refused` error is written in the 12:00 window and three more in the 12:05 window. Follow prints each error, then a spike: the count is 3 and the median of the other window is 1.0. The file is then replaced. The amber word `replaced` is a label in this recording, not output from `logwatcher`. Follow then prints `error: 2024-03-01T12:10:04+00:00 ERROR worker restarted` from the new file and does not print the earlier errors again.
+
+The scan below is a separate run of [`examples/api.log`](examples/api.log).
+
+[`examples/api.log`](examples/api.log) is fictional. It contains no hostnames, customer names, or credentials. Every matched line is ISO-8601 with a `Z` timezone.
+
+From 12:00 to 12:20 UTC on 2024-03-01 the file has:
+
+- `connection refused` once in each of the first three 5-minute windows, then six times in the window that starts at 12:15
+- `disk full` three times in each of those four windows
+- one `INFO` line (`worker started`) and one `WARNING` line (`queue delay`), which parse as records and are not counted as errors
+- a final line, `this line is not a log`, which matches no shape and is skipped
+
+Run this from the repository root after the install command in [Quick start](#quick-start). The block under the command is the program's standard output from that run:
+
+```bash
+python3 examples/report.py examples/api.log
+```
+
+```
+records: 23
+skipped: 1
+spikes: 1
+  [1] connection refused
+      count: 6
+      baseline_median: 1.0
+      window: 2024-03-01T12:15:00+00:00 .. 2024-03-01T12:20:00+00:00
+repeated: 1
+  [1] disk full
+      median: 3.0
+      counts: 3, 3, 3, 3
+      windows:
+        2024-03-01T12:00:00+00:00
+        2024-03-01T12:05:00+00:00
+        2024-03-01T12:10:00+00:00
+        2024-03-01T12:15:00+00:00
+```
+
+`connection refused` in the 12:15 window has count 6. The median of its other windows is 1, and 6 is at least 3 times that baseline, so the window is a spike. `disk full` stays at 3 in every window. That meets the minimum of 3, and 3 is below 3 times the median of the other windows, so it is reported as repeated.
+
+[`docs/spike-demo.svg`](docs/spike-demo.svg) and the still below are that session, drawn in DejaVu Sans Mono with each character on a fixed grid. The shell prompt and the command are shown around the standard output above, including its indentation.
+
+![Demo session in a monospace terminal](docs/spike-demo.png)
+
+PowerShell:
+
+```powershell
+python examples/report.py examples/api.log
+```
+
 ## What it does
 
 ### Parse a log
@@ -42,15 +98,9 @@ A message that stays at or above 3 events in every non-empty window, and never r
 
 The window, the minimum count, and the multiplier are arguments of `detect_spikes`. The defaults above are the ones the demo uses.
 
-## Tech stack
+## Quick start
 
-- Python 3.11 and 3.12. The package requires Python 3.11 or newer, and [CI](.github/workflows/ci.yml) tests 3.11 and 3.12.
-- The Python standard library only, at runtime. There are no runtime dependencies.
-- setuptools builds the package.
-- pytest and ruff are the development tools. They are installed with the `dev` extra.
-- GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on Ubuntu and Windows for every push and pull request. It installs the package with the dev extra, then runs `ruff check .` and `pytest` on Python 3.11 and 3.12.
-
-## Install
+### Install
 
 From a clone of this repository:
 
@@ -58,9 +108,15 @@ From a clone of this repository:
 python3 -m pip install -e ".[dev]"
 ```
 
+```powershell
+python -m pip install -e '.[dev]'
+```
+
+Single quotes keep PowerShell from treating `[dev]` as a wildcard.
+
 The `dev` extra installs pytest and ruff. The package install also creates the `logwatcher` console script.
 
-## Usage
+### Usage
 
 The install creates the `logwatcher` command. `python3 -m logwatcher` is the same entry point. With no arguments, or with `--help`, it prints help and exits 0.
 
@@ -69,6 +125,16 @@ The install creates the `logwatcher` command. `python3 -m logwatcher` is the sam
 `new_patterns` is in the report so the text and the JSON stay aligned. Pattern detection is not implemented, so that list is empty.
 
 A scan exits 0 when the files were read and no spike was found, 1 when a spike was found, and 2 when a path is missing, unreadable, or not a log this parser understands. A known problem is printed as `logwatcher: ...` on stderr and does not include a traceback.
+
+In PowerShell, `python -m logwatcher` is the same entry point.
+
+Commands and their output are in [Example output](#example-output).
+
+`logwatcher follow FILE` watches a file that is still being written. `-f` and `--follow` do the same thing, including `logwatcher scan --follow FILE`. Follow starts at the end of the file unless `--from-start` is passed. Each new error line is printed when its newline arrives. A spike is printed when the clock reaches the end of that window, and a repeated type is printed once, when its closed windows qualify. If the file shrinks, or the path comes to point at a different file, follow reads the new contents instead of stopping. Ctrl-C and SIGTERM exit 0. `--interval SECONDS` is the pause between reads. The default is 0.5.
+
+On Windows, an open file can block replacement. Follow keeps the read offset, the file identity, and any partial line in memory, and it closes the file handle after each poll so a rotation can replace the log. That behavior is [PR #14](https://github.com/dkupratis-debug/log-watcher/pull/14).
+
+## Example output
 
 Run these from the repository root after the install command above. The block under each command is that process's standard output.
 
@@ -100,6 +166,12 @@ repeated: 1
 ```
 
 That process exited 1. `python3 -m logwatcher examples/api.log` and `logwatcher scan examples/api.log` printed the same text and also exited 1.
+
+PowerShell prints the same text:
+
+```powershell
+logwatcher examples/api.log
+```
 
 ```bash
 logwatcher --format json examples/api.log
@@ -145,7 +217,11 @@ logwatcher --format json examples/api.log
 
 That process exited 1 as well.
 
-`logwatcher follow FILE` watches a file that is still being written. `-f` and `--follow` do the same thing, including `logwatcher scan --follow FILE`. Follow starts at the end of the file unless `--from-start` is passed. Each new error line is printed when its newline arrives. A spike is printed when the clock reaches the end of that window, and a repeated type is printed once, when its closed windows qualify. If the file shrinks, or the path comes to point at a different file, follow reads the new contents instead of stopping. Ctrl-C and SIGTERM exit 0. `--interval SECONDS` is the pause between reads. The default is 0.5.
+PowerShell prints the same text:
+
+```powershell
+logwatcher --format json examples/api.log
+```
 
 `examples/api.log` is already complete, so this run uses `--from-start`. The block under the command is the standard output from that process. Every window in the file had already closed, so the spike and the repeated type were printed on the first read. The process then waited, and SIGINT exited 0.
 
@@ -181,49 +257,13 @@ repeated: disk full median=3.0 counts=3, 3, 3, 3
 
 [`examples/report.py`](examples/report.py) is a short demo of the library calls. The command above is the interface that scans files and follows a growing log.
 
-## Demo
+PowerShell prints the same text:
 
-[`examples/api.log`](examples/api.log) is fictional. It contains no hostnames, customer names, or credentials. Every matched line is ISO-8601 with a `Z` timezone.
-
-From 12:00 to 12:20 UTC on 2024-03-01 the file has:
-
-- `connection refused` once in each of the first three 5-minute windows, then six times in the window that starts at 12:15
-- `disk full` three times in each of those four windows
-- one `INFO` line (`worker started`) and one `WARNING` line (`queue delay`), which parse as records and are not counted as errors
-- a final line, `this line is not a log`, which matches no shape and is skipped
-
-Run this from the repository root after the install command above. The block under the command is the program's standard output from that run:
-
-```bash
-python3 examples/report.py examples/api.log
+```powershell
+logwatcher follow --from-start examples/api.log
 ```
 
-```
-records: 23
-skipped: 1
-spikes: 1
-  [1] connection refused
-      count: 6
-      baseline_median: 1.0
-      window: 2024-03-01T12:15:00+00:00 .. 2024-03-01T12:20:00+00:00
-repeated: 1
-  [1] disk full
-      median: 3.0
-      counts: 3, 3, 3, 3
-      windows:
-        2024-03-01T12:00:00+00:00
-        2024-03-01T12:05:00+00:00
-        2024-03-01T12:10:00+00:00
-        2024-03-01T12:15:00+00:00
-```
-
-`connection refused` in the 12:15 window has count 6. The median of its other windows is 1, and 6 is at least 3 times that baseline, so the window is a spike. `disk full` stays at 3 in every window. That meets the minimum of 3, and 3 is below 3 times the median of the other windows, so it is reported as repeated.
-
-[`docs/spike-demo.svg`](docs/spike-demo.svg) and the still below are that session, drawn in DejaVu Sans Mono with each character on a fixed grid. The shell prompt and the command are shown around the standard output above, including its indentation.
-
-![Demo session in a monospace terminal](docs/spike-demo.png)
-
-## Tests
+## Tests and CI
 
 ```bash
 ruff check .
@@ -231,6 +271,26 @@ pytest
 ```
 
 The CI workflow runs those two commands on Python 3.11 and Python 3.12.
+
+```powershell
+ruff check .
+pytest
+```
+
+## Tech stack
+
+- Python 3.11 and 3.12. The package requires Python 3.11 or newer, and [CI](.github/workflows/ci.yml) tests 3.11 and 3.12.
+- The Python standard library only, at runtime. There are no runtime dependencies.
+- setuptools builds the package.
+- pytest and ruff are the development tools. They are installed with the `dev` extra.
+- GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on Ubuntu and Windows for every push and pull request. It installs the package with the dev extra, then runs `ruff check .` and `pytest` on Python 3.11 and 3.12.
+
+## Limitations
+
+- Follow prints a spike when the clock reaches the end of that window. A burst still inside the open window is not reported yet.
+- `logwatcher follow` watches one file.
+- Follow keeps parsed records until the process exits or the file is replaced or truncated. A later window is compared with those earlier records, so a long-lived follow holds the errors it has already read.
+- The error type is the message text exactly as parsed. Two messages that differ only by an id are different types, and `new_patterns` stays empty. Pattern detection is [What's next](#whats-next).
 
 ## What's next
 
