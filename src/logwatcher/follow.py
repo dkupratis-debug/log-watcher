@@ -1,5 +1,9 @@
 """Follow a log as it grows and report spikes when windows close.
 
+Each error line is printed when it arrives. The first time an error
+pattern key appears, a new-pattern line is printed as well. Later lines
+with the same key are not announced again.
+
 The default reader polls the file by name. A renamed or replaced file is
 picked up from the new contents, and a file that shrinks is read again
 from the start. Partial lines wait for a newline. ``time.sleep`` is the
@@ -28,6 +32,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from logwatcher.parser import LogRecord, ParseError, parse_log
+from logwatcher.patterns import NewPattern, pattern_key
 from logwatcher.spikes import (
     DEFAULT_WINDOW,
     RepeatedType,
@@ -162,6 +167,7 @@ class _State:
         self.spikes = 0
         self._spike_keys: set[tuple[str, datetime]] = set()
         self._repeated: set[str] = set()
+        self._patterns: set[str] = set()
 
 
 class _TextEvents:
@@ -172,6 +178,9 @@ class _TextEvents:
         if record.message:
             return f"error: {stamp} {record.level} {record.message}"
         return f"error: {stamp} {record.level}"
+
+    def new_pattern(self, item: NewPattern) -> str:
+        return f"new_pattern: {item.pattern} count={item.count}"
 
     def spike(self, spike: Spike) -> str:
         return (
@@ -197,6 +206,18 @@ class _JsonEvents:
                 "timestamp": record.timestamp.isoformat(),
                 "level": record.level,
                 "message": record.message,
+            }
+        )
+
+    def new_pattern(self, item: NewPattern) -> str:
+        return json.dumps(
+            {
+                "event": "new_pattern",
+                "pattern": item.pattern,
+                "count": item.count,
+                "first_seen": (
+                    None if item.first_seen is None else item.first_seen.isoformat()
+                ),
             }
         )
 
@@ -237,7 +258,7 @@ def follow_path(
     output_format: str = "text",
     window: timedelta = DEFAULT_WINDOW,
 ) -> int:
-    """Watch ``path`` and emit errors, spikes, and repeated types.
+    """Watch ``path`` and emit errors, new patterns, spikes, and repeated types.
 
     Returns how many spikes were emitted. ``KeyboardInterrupt`` is not
     caught: Ctrl-C and ``SIGTERM`` leave the caller, which exits 0.
@@ -317,6 +338,18 @@ def _accept(
         state.records.append(record)
         if record.kind == "error":
             emit(events.error(record))
+            key = pattern_key(record)
+            if key not in state._patterns:
+                state._patterns.add(key)
+                emit(
+                    events.new_pattern(
+                        NewPattern(
+                            pattern=key,
+                            count=1,
+                            first_seen=record.timestamp,
+                        )
+                    )
+                )
 
 
 def _emit_closed(

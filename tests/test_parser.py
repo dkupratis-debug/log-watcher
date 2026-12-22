@@ -314,6 +314,24 @@ def test_json_missing_timestamp_or_level_is_skipped() -> None:
     assert [record.message for record in result.records] == ["complete"]
 
 
+def test_json_error_type_and_exception_fields() -> None:
+    line = (
+        '{"ts": "2024-03-01T12:00:00Z", "level": "ERROR", '
+        '"message": "user 12 missing", "error_type": " UserMissing ", '
+        '"exception": "KeyError"}'
+    )
+    record = parse_log([line]).records[0]
+    assert record.error_type == "UserMissing"
+    assert record.exception == "KeyError"
+    assert record.message == "user 12 missing"
+
+
+def test_text_line_leaves_pattern_fields_empty() -> None:
+    record = parse_log(["2024-03-01T12:00:00Z ERROR connection refused"]).records[0]
+    assert record.error_type is None
+    assert record.exception is None
+
+
 def test_json_prefers_ts_level_and_message_keys() -> None:
     line = (
         '{"ts": "2024-03-01T12:00:00Z", '

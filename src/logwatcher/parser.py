@@ -18,8 +18,10 @@ before the milliseconds) plus ``LEVEL logger.name: message``::
 JSON Lines, one JSON object per line. The object needs a timestamp under
 ``ts`` or ``timestamp`` and a level under ``level`` or ``severity``.
 The message is read from ``message`` or, if that is absent, ``msg``.
-A numeric timestamp is seconds since the Unix epoch, or milliseconds
-when the number is large enough to be milliseconds::
+Optional ``error_type`` and ``exception`` strings are stored on the
+record for pattern detection. A numeric timestamp is seconds since the
+Unix epoch, or milliseconds when the number is large enough to be
+milliseconds::
 
     {"ts": "2024-03-01T12:00:00Z", "level": "ERROR", "message": "disk full"}
 
@@ -114,6 +116,10 @@ class LogRecord:
         raw: The original line, without a trailing newline.
         kind: ``error``, ``warning``, or ``context``. See the module
             docstring for which level words land in each bucket.
+        error_type: JSON ``error_type`` when that field is a non-empty
+            string. ``None`` for a text line, or when the field is absent.
+        exception: JSON ``exception`` when that field is a non-empty
+            string. ``None`` for a text line, or when the field is absent.
     """
 
     timestamp: datetime
@@ -121,6 +127,8 @@ class LogRecord:
     message: str
     raw: str
     kind: Kind
+    error_type: str | None = None
+    exception: str | None = None
 
 
 class ParseResult(NamedTuple):
@@ -268,7 +276,23 @@ def _parse_json(text: str, raw: str) -> LogRecord | None:
         if isinstance(value, str):
             message = value
             break
-    return _make_record(timestamp, raw_level, message, raw)
+    return _make_record(
+        timestamp,
+        raw_level,
+        message,
+        raw,
+        error_type=_optional_text(payload, "error_type"),
+        exception=_optional_text(payload, "exception"),
+    )
+
+
+def _optional_text(payload: dict[str, object], key: str) -> str | None:
+    """Return a stripped string field, or None when it is missing or blank."""
+    value = payload.get(key)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
 
 
 def _first_present(payload: dict[str, object], keys: tuple[str, ...]) -> object | None:
@@ -321,6 +345,9 @@ def _make_record(
     level: str,
     message: str,
     raw: str,
+    *,
+    error_type: str | None = None,
+    exception: str | None = None,
 ) -> LogRecord:
     normalized = level.strip().upper()
     return LogRecord(
@@ -329,6 +356,8 @@ def _make_record(
         message=message,
         raw=raw,
         kind=_kind_for(normalized),
+        error_type=error_type,
+        exception=exception,
     )
 
 
