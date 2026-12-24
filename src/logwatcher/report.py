@@ -1,9 +1,8 @@
 """Build and print a scan report for one or more saved log files.
 
 A report counts lines, records, errors, and skipped lines, then lists
-spikes and repeated error types from ``detect_spikes``. ``new_patterns``
-is always empty: pattern detection is a separate step and is not done
-here. Text and JSON use the same fields.
+spikes and repeated error types from ``detect_spikes`` and new error
+patterns from ``detect_new_patterns``. Text and JSON use the same fields.
 
 Only the Python standard library is used.
 """
@@ -16,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from logwatcher.parser import parse_log
+from logwatcher.patterns import NewPattern, detect_new_patterns
 from logwatcher.spikes import RepeatedType, Spike, detect_spikes
 
 # Printed in this order so a text report and its JSON object line up.
@@ -39,7 +39,7 @@ class FileReport:
     ``records`` counts lines that parsed. ``errors`` counts records whose
     kind is ``error``. ``skipped`` is the parser's skip count. ``spikes``
     and ``repeated`` come from ``detect_spikes`` with its defaults.
-    ``new_patterns`` is reserved for pattern detection and stays empty.
+    ``new_patterns`` comes from ``detect_new_patterns`` on the same records.
     """
 
     path: str
@@ -49,7 +49,7 @@ class FileReport:
     skipped: int
     spikes: tuple[Spike, ...]
     repeated: tuple[RepeatedType, ...]
-    new_patterns: tuple[str, ...] = ()
+    new_patterns: tuple[NewPattern, ...] = ()
 
 
 def scan_file(path: str | Path) -> FileReport:
@@ -80,6 +80,7 @@ def scan_file(path: str | Path) -> FileReport:
     lines = text.splitlines()
     parsed = parse_log(lines)
     found = detect_spikes(parsed.records)
+    patterns = detect_new_patterns(parsed.records)
     errors = sum(1 for record in parsed.records if record.kind == "error")
     return FileReport(
         path=str(path),
@@ -89,6 +90,7 @@ def scan_file(path: str | Path) -> FileReport:
         skipped=parsed.skipped,
         spikes=found.spikes,
         repeated=found.repeated,
+        new_patterns=patterns.new_patterns,
     )
 
 
@@ -145,7 +147,8 @@ def _format_text(report: FileReport) -> str:
         )
     lines.append(f"new_patterns: {len(report.new_patterns)}")
     for index, pattern in enumerate(report.new_patterns, start=1):
-        lines.append(f"  [{index}] {pattern}")
+        lines.append(f"  [{index}] {pattern.pattern}")
+        lines.append(f"      count: {pattern.count}")
     lines.append(f"repeated: {len(report.repeated)}")
     for index, item in enumerate(report.repeated, start=1):
         counts = ", ".join(str(count) for count in item.counts)
@@ -176,7 +179,16 @@ def _as_dict(report: FileReport) -> dict[str, object]:
             }
             for spike in report.spikes
         ],
-        "new_patterns": list(report.new_patterns),
+        "new_patterns": [
+            {
+                "pattern": item.pattern,
+                "count": item.count,
+                "first_seen": (
+                    None if item.first_seen is None else item.first_seen.isoformat()
+                ),
+            }
+            for item in report.new_patterns
+        ],
         "repeated": [
             {
                 "error_type": item.error_type,

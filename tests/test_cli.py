@@ -33,7 +33,9 @@ def test_text_summary_lists_the_documented_fields(tmp_path: Path) -> None:
     assert report.errors == 1
     assert report.skipped == 1
     assert report.spikes == ()
-    assert report.new_patterns == ()
+    assert len(report.new_patterns) == 1
+    assert report.new_patterns[0].pattern == "one"
+    assert report.new_patterns[0].count == 1
     assert report.repeated == ()
     text = format_reports([report], "text")
     assert text == (
@@ -43,7 +45,9 @@ def test_text_summary_lists_the_documented_fields(tmp_path: Path) -> None:
         "errors: 1\n"
         "skipped: 1\n"
         "spikes: 0\n"
-        "new_patterns: 0\n"
+        "new_patterns: 1\n"
+        "  [1] one\n"
+        "      count: 1\n"
         "repeated: 0\n"
     )
     payload = json.loads(format_reports([report], "json"))
@@ -54,7 +58,13 @@ def test_text_summary_lists_the_documented_fields(tmp_path: Path) -> None:
     assert payload["errors"] == 1
     assert payload["skipped"] == 1
     assert payload["spikes"] == []
-    assert payload["new_patterns"] == []
+    assert payload["new_patterns"] == [
+        {
+            "pattern": "one",
+            "count": 1,
+            "first_seen": "2024-03-01T12:00:01+00:00",
+        }
+    ]
     assert payload["repeated"] == []
     for field in REPORT_FIELDS:
         assert f"{field}:" in text
@@ -154,6 +164,25 @@ def test_spikes_exit_nonzero(
     assert payload["spikes"][0]["baseline_median"] == 1.0
     assert "window_start" in payload["spikes"][0]
     assert "window_end" in payload["spikes"][0]
+
+
+def test_new_pattern_without_a_spike_exits_zero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "once.log"
+    path.write_text(
+        "2024-03-01T12:00:00Z ERROR user 12 missing\n"
+        "2024-03-01T12:00:01Z ERROR user 99 missing\n",
+        encoding="utf-8",
+    )
+    assert main([str(path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "spikes: 0" in captured.out
+    assert "new_patterns: 1" in captured.out
+    assert "user <n> missing" in captured.out
+    assert "count: 2" in captured.out
 
 
 def test_repeated_without_a_spike_exits_zero(
@@ -451,3 +480,7 @@ def test_console_script_scan_exits_when_a_spike_is_found() -> None:
     assert payload["file"] == "examples/api.log"
     assert payload["spikes"][0]["error_type"] == "connection refused"
     assert payload["repeated"][0]["error_type"] == "disk full"
+    assert [item["pattern"] for item in payload["new_patterns"]] == [
+        "connection refused",
+        "disk full",
+    ]

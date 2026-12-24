@@ -5,7 +5,7 @@
 
 `logwatcher` reads application logs and reports an error that suddenly bursts. A file can also be full of errors that have been noisy the whole time. The tool separates those two cases, so a burst is visible on its own.
 
-Parsing, spike detection, a text and JSON report, and follow mode are implemented. The runtime is the Python standard library only. New-pattern detection is listed under [What's next](#whats-next).
+Parsing, spike detection, new-pattern detection, a text and JSON report, and follow mode are implemented. The runtime is the Python standard library only. New-pattern detection reports an error key the first time it appears in a scan or a follow stream.
 
 It was built by AI coding agents that Dave Kupratis directed. He scoped the work, reviewed the pull requests, and verified it through tests and CI.
 
@@ -13,7 +13,7 @@ It was built by AI coding agents that Dave Kupratis directed. He scoped the work
 
 ![logwatcher follow on a fictional sample.log: connection refused lines arrive, a spike is flagged at count 3 with baseline median 1.0 for the window starting 2024-03-01T12:05:00+00:00, then the file is replaced and follow prints worker restarted from the new file without repeating the earlier lines. The amber word replaced is a label in the recording, not program output.](docs/demo.gif)
 
-The clip runs for 12 seconds. `sample.log` is fictional. One `connection refused` error is written in the 12:00 window and three more in the 12:05 window. Follow prints each error, then a spike: the count is 3 and the median of the other window is 1.0. The file is then replaced. The amber word `replaced` is a label in this recording, not output from `logwatcher`. Follow then prints `error: 2024-03-01T12:10:04+00:00 ERROR worker restarted` from the new file and does not print the earlier errors again.
+The clip runs for 12 seconds. `sample.log` is fictional. One `connection refused` error is written in the 12:00 window and three more in the 12:05 window. Follow prints each error, then a spike: the count is 3 and the median of the other window is 1.0. The file is then replaced. The amber word `replaced` is a label in this recording, not output from `logwatcher`. Follow then prints `error: 2024-03-01T12:10:04+00:00 ERROR worker restarted` from the new file and does not print the earlier errors again. A current follow run also prints a `new_pattern` line the first time each error key appears.
 
 The scan below is a separate run of [`examples/api.log`](examples/api.log).
 
@@ -83,7 +83,7 @@ A timestamp written without a timezone is a naive datetime. Spike detection read
 
 `detect_spikes` counts records whose kind is `error`. Warnings, context lines, and records with no timestamp are left out. Aware timestamps are converted to UTC before they are placed in a window.
 
-The error type is the message text exactly as parsed. Two messages that differ only by an id are different types. Folding those together is pattern detection, which is [issue #4](https://github.com/dkupratis-debug/log-watcher/issues/4) and is not implemented.
+The error type is the message text exactly as parsed. Two messages that differ only by an id are different types. Spike detection still groups by that exact message. Pattern detection, described below, folds ids and timestamps into one key. That work is [issue #4](https://github.com/dkupratis-debug/log-watcher/issues/4).
 
 Counts for each message fall into fixed windows. The default window is 5 minutes, aligned to the Unix epoch, so a timestamp always lands in the same window. Empty windows are ignored. A quiet gap does not pull the baseline down to zero.
 
@@ -97,6 +97,22 @@ The window under test is left out of its own median. Exactly 3 events, and exact
 A message that stays at or above 3 events in every non-empty window, and never reaches the multiplier, is reported as repeated. The same message is not reported as both a spike and a repeated type.
 
 The window, the minimum count, and the multiplier are arguments of `detect_spikes`. The defaults above are the ones the demo uses.
+
+### Detect a new pattern
+
+`detect_new_patterns` walks error records in order and reports a pattern the first time its key appears. A key that happens only once is still new. Later records with the same key add to that pattern's count and are not reported again. Warnings and context lines are ignored. This pass does not use windows or spike thresholds, so a brand-new error shows up even when it is not a spike.
+
+`pattern_key` builds the key in this order:
+
+- a JSON `error_type` field, when it is a non-empty string
+- otherwise a JSON `exception` field, when it is a non-empty string
+- otherwise the first exception class name in the message, such as `ValueError`, `java.lang.NullPointerException`, `Exception:`, or `System.Exception:`
+- otherwise an HTTP 5xx status named as `HTTP 503`, `status 503`, or `503 Service Unavailable`
+- otherwise the message with UUIDs replaced by `<uuid>`, timestamps replaced by `<timestamp>`, and remaining digit runs replaced by `<n>`
+
+Two messages that differ only by an id or a timestamp share a key. Two different exception classes do not. A plain number such as `retried 500 times` is not treated as an HTTP status.
+
+A scan lists each new pattern with its count. Follow prints `new_pattern: ...` the first time that key appears, immediately after the error line. A new pattern does not change the scan exit code. The scan still exits 1 only when a spike is found.
 
 ## Quick start
 
@@ -122,7 +138,7 @@ The install creates the `logwatcher` command. `python3 -m logwatcher` is the sam
 
 `logwatcher FILE [FILE ...]` scans saved logs. `logwatcher scan FILE` is the same command. The report lists lines, records, errors, skipped lines, spikes, new patterns, and repeated types. `--format json` prints that same report as JSON. `-o PATH` writes it to a file instead of stdout.
 
-`new_patterns` is in the report so the text and the JSON stay aligned. Pattern detection is not implemented, so that list is empty.
+`new_patterns` is in the report so the text and the JSON stay aligned. Each scan fills `new_patterns` with the keys seen in that file, in first-seen order, and the count of error records that shared the key.
 
 A scan exits 0 when the files were read and no spike was found, 1 when a spike was found, and 2 when a path is missing, unreadable, or not a log this parser understands. A known problem is printed as `logwatcher: ...` on stderr and does not include a traceback.
 
@@ -130,7 +146,7 @@ In PowerShell, `python -m logwatcher` is the same entry point.
 
 Commands and their output are in [Example output](#example-output).
 
-`logwatcher follow FILE` watches a file that is still being written. `-f` and `--follow` do the same thing, including `logwatcher scan --follow FILE`. Follow starts at the end of the file unless `--from-start` is passed. Each new error line is printed when its newline arrives. A spike is printed when the clock reaches the end of that window, and a repeated type is printed once, when its closed windows qualify. If the file shrinks, or the path comes to point at a different file, follow reads the new contents instead of stopping. Ctrl-C and SIGTERM exit 0. `--interval SECONDS` is the pause between reads. The default is 0.5.
+`logwatcher follow FILE` watches a file that is still being written. `-f` and `--follow` do the same thing, including `logwatcher scan --follow FILE`. Follow starts at the end of the file unless `--from-start` is passed. Each new error line is printed when its newline arrives. A spike is printed when the clock reaches the end of that window, and a repeated type is printed once, when its closed windows qualify. If the file shrinks, or the path comes to point at a different file, follow reads the new contents instead of stopping. Ctrl-C and SIGTERM exit 0. `--interval SECONDS` is the pause between reads. The default is 0.5. The first time an error pattern appears, follow also prints a `new_pattern` line.
 
 On Windows, an open file can block replacement. Follow keeps the read offset, the file identity, and any partial line in memory, and it closes the file handle after each poll so a rotation can replace the log. That behavior is [PR #14](https://github.com/dkupratis-debug/log-watcher/pull/14).
 
@@ -153,7 +169,11 @@ spikes: 1
       count: 6
       baseline_median: 1.0
       window: 2024-03-01T12:15:00+00:00 .. 2024-03-01T12:20:00+00:00
-new_patterns: 0
+new_patterns: 2
+  [1] connection refused
+      count: 9
+  [2] disk full
+      count: 12
 repeated: 1
   [1] disk full
       median: 3.0
@@ -193,7 +213,18 @@ logwatcher --format json examples/api.log
       "window_end": "2024-03-01T12:20:00+00:00"
     }
   ],
-  "new_patterns": [],
+  "new_patterns": [
+    {
+      "pattern": "connection refused",
+      "count": 9,
+      "first_seen": "2024-03-01T12:00:10+00:00"
+    },
+    {
+      "pattern": "disk full",
+      "count": 12,
+      "first_seen": "2024-03-01T12:00:20+00:00"
+    }
+  ],
   "repeated": [
     {
       "error_type": "disk full",
@@ -231,6 +262,7 @@ logwatcher follow --from-start examples/api.log
 
 ```
 error: 2024-03-01T12:00:10+00:00 ERROR connection refused
+new_pattern: connection refused count=1
 error: 2024-03-01T12:05:10+00:00 ERROR connection refused
 error: 2024-03-01T12:10:10+00:00 ERROR connection refused
 error: 2024-03-01T12:15:01+00:00 ERROR connection refused
@@ -240,6 +272,7 @@ error: 2024-03-01T12:15:04+00:00 ERROR connection refused
 error: 2024-03-01T12:15:05+00:00 ERROR connection refused
 error: 2024-03-01T12:15:06+00:00 ERROR connection refused
 error: 2024-03-01T12:00:20+00:00 ERROR disk full
+new_pattern: disk full count=1
 error: 2024-03-01T12:00:21+00:00 ERROR disk full
 error: 2024-03-01T12:00:22+00:00 ERROR disk full
 error: 2024-03-01T12:05:20+00:00 ERROR disk full
@@ -290,11 +323,12 @@ pytest
 - Follow prints a spike when the clock reaches the end of that window. A burst still inside the open window is not reported yet.
 - `logwatcher follow` watches one file.
 - Follow keeps parsed records until the process exits or the file is replaced or truncated. A later window is compared with those earlier records, so a long-lived follow holds the errors it has already read.
-- The error type is the message text exactly as parsed. Two messages that differ only by an id are different types, and `new_patterns` stays empty. Pattern detection is [What's next](#whats-next).
+- The error type for spike detection is the message text exactly as parsed. Two messages that differ only by an id are different spike types. Pattern keys fold ids, timestamps, and UUIDs, and they prefer an `error_type` or `exception` field when the JSON line has one.
+- A scan treats every distinct pattern in that file as new, because the file is the whole stream for that run. There is no saved baseline from an earlier scan.
 
 ## What's next
 
-Pattern detection is still open.
+Pattern detection from this list is implemented.
 
 - [#4 Detect new error patterns](https://github.com/dkupratis-debug/log-watcher/issues/4). Normalize each error to a pattern key: an `error_type` or `exception` field, then an exception class name in the message, then an HTTP 5xx token, then the message with digits and UUIDs replaced by a placeholder. The first time a key appears, mark it as new, even when it happens only once.
 

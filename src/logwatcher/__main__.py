@@ -41,7 +41,9 @@ scan is the default when FILE is the first argument. A scan exits 0 when
 no spike is found, 1 when a spike is found, and 2 when a file cannot be
 read or parsed. follow exits 0 on Ctrl-C or SIGTERM.
 
-new-pattern detection is not implemented, so new_patterns is empty.
+A scan lists each new error pattern once, with the number of times that
+pattern appeared. A new pattern does not change the exit code: the scan
+still exits 1 only when a spike is found.
 """
 
 
@@ -235,7 +237,10 @@ def _fail(message: str) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="logwatcher",
-        description="Read log files and report error spikes and repeated errors.",
+        description=(
+            "Read log files and report error spikes, new error patterns, "
+            "and repeated errors."
+        ),
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

@@ -264,7 +264,7 @@ def test_empty_log_notices_a_same_length_rewrite(
 
     assert main(["-f", str(path)], sleep=sleep, clock=lambda: FUTURE) == 0
     output = capsys.readouterr().out
-    assert output.count("aaa") == 1
+    assert output.count("ERROR aaa") == 1
     assert "bbb" in output
 
 
@@ -290,8 +290,8 @@ def test_empty_log_append_is_not_reread(
 
     assert main(["-f", str(path)], sleep=sleep, clock=lambda: FUTURE) == 0
     output = capsys.readouterr().out
-    assert output.count("aaa") == 1
-    assert output.count("bbb") == 1
+    assert output.count("ERROR aaa") == 1
+    assert output.count("ERROR bbb") == 1
 
 
 def test_file_created_after_start_is_read(
@@ -423,6 +423,35 @@ def test_repeated_type_is_emitted_once_when_windows_close(
     assert "spike:" not in output
 
 
+def test_replacement_reports_the_pattern_as_new_again(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "app.log"
+    path.write_text(_error(0, "disk full") + "\n", encoding="utf-8")
+    step = {"n": 0}
+
+    def sleep(_seconds: float) -> None:
+        if step["n"] == 0:
+            replacement = tmp_path / "next.log"
+            replacement.write_text(_error(10, "disk full") + "\n", encoding="utf-8")
+            replacement.replace(path)
+            step["n"] = 1
+            return
+        raise KeyboardInterrupt
+
+    assert (
+        main(
+            ["follow", "--from-start", str(path)],
+            sleep=sleep,
+            clock=lambda: FUTURE,
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert output.count("new_pattern: disk full count=1") == 2
+
+
 def test_replacement_does_not_keep_the_old_baseline(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -454,6 +483,32 @@ def test_replacement_does_not_keep_the_old_baseline(
     assert "spike:" not in output
 
 
+def test_follow_prints_a_new_pattern_once(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    reader = ScriptedReader(
+        [
+            [
+                _error(0, "user 12 missing"),
+                _error(1, "user 99 missing"),
+                _error(2, "disk full"),
+            ]
+        ]
+    )
+    follow_path(
+        "unused.log",
+        reader=reader,
+        clock=lambda: FUTURE,
+        sleep=lambda _seconds: None,
+        max_polls=1,
+    )
+    output = capsys.readouterr().out
+    assert output.count("error:") == 3
+    assert output.count("new_pattern:") == 2
+    assert "new_pattern: user <n> missing count=1" in output
+    assert "new_pattern: disk full count=1" in output
+
+
 def test_json_follow_is_one_object_per_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -466,12 +521,21 @@ def test_json_follow_is_one_object_per_line(
         max_polls=1,
         output_format="json",
     )
-    payload = json.loads(capsys.readouterr().out)
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    payload = json.loads(lines[0])
     assert payload == {
         "event": "error",
         "timestamp": "2024-03-01T12:00:00+00:00",
         "level": "ERROR",
         "message": "disk full",
+    }
+    pattern = json.loads(lines[1])
+    assert pattern == {
+        "event": "new_pattern",
+        "pattern": "disk full",
+        "count": 1,
+        "first_seen": "2024-03-01T12:00:00+00:00",
     }
 
 
@@ -633,8 +697,12 @@ def test_follow_json_flag_on_the_command(
         )
         == 0
     )
-    payload = json.loads(capsys.readouterr().out)
+    lines = capsys.readouterr().out.splitlines()
+    payload = json.loads(lines[0])
     assert payload["message"] == "disk full"
+    pattern = json.loads(lines[1])
+    assert pattern["event"] == "new_pattern"
+    assert pattern["pattern"] == "disk full"
 
 
 def test_file_tail_close_resets_the_stream(tmp_path: Path) -> None:
