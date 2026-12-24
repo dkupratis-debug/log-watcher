@@ -106,7 +106,7 @@ The window, the minimum count, and the multiplier are arguments of `detect_spike
 
 - a JSON `error_type` field, when it is a non-empty string
 - otherwise a JSON `exception` field, when it is a non-empty string
-- otherwise the first exception class name in the message, such as `ValueError` or `java.lang.NullPointerException`
+- otherwise the first exception class name in the message, such as `ValueError`, `java.lang.NullPointerException`, `Exception:`, or `System.Exception:`
 - otherwise an HTTP 5xx status named as `HTTP 503`, `status 503`, or `503 Service Unavailable`
 - otherwise the message with UUIDs replaced by `<uuid>`, timestamps replaced by `<timestamp>`, and remaining digit runs replaced by `<n>`
 

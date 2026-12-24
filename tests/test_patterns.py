@@ -117,6 +117,39 @@ def test_dotted_exception_class_in_the_message() -> None:
     assert pattern_key(record) == "java.lang.NullPointerException"
 
 
+def test_bare_exception_error_and_fault_class_names() -> None:
+    exception = _record("Exception: database unavailable")
+    other = _record("Exception: connection closed")
+    error = _record("Error: disk failed")
+    fault = _record("Fault: sensor offline")
+    assert pattern_key(exception) == "Exception"
+    assert pattern_key(other) == "Exception"
+    assert pattern_key(error) == "Error"
+    assert pattern_key(fault) == "Fault"
+    report = detect_new_patterns([exception, other, error, fault])
+    assert [item.pattern for item in report.new_patterns] == [
+        "Exception",
+        "Error",
+        "Fault",
+    ]
+    assert [item.count for item in report.new_patterns] == [2, 1, 1]
+
+
+def test_qualified_bare_exception_class_name() -> None:
+    record = _record("System.Exception: operation failed")
+    assert pattern_key(record) == "System.Exception"
+    dotted = _record("java.lang.Exception: boom")
+    assert pattern_key(dotted) == "java.lang.Exception"
+
+
+def test_lowercase_error_words_are_not_exception_classes() -> None:
+    lowered = _record("error: connection refused")
+    assert pattern_key(lowered) == "error: connection refused"
+    assert pattern_key(_record("connection refused")) == "connection refused"
+    # The HTTP reason phrase ends in Error, and that is not a class name.
+    assert pattern_key(_record("HTTP 500 Internal Server Error")) == "HTTP 500"
+
+
 def test_error_type_field_wins_over_the_message() -> None:
     record = _record(
         "user 12 not found",

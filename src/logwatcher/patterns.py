@@ -44,11 +44,20 @@ _TIMESTAMP_RE = re.compile(
 
 _NUMBER_RE = re.compile(r"\d+")
 
-# CamelCase or dotted names that end in Error, Exception, or Fault.
-# "connection refused" does not match. "ValueError" and
-# "java.lang.NullPointerException" do.
+# Exception class names in a message. A prefixed name such as ValueError
+# or java.lang.NullPointerException matches on its own. Bare Exception,
+# Error, and Fault match when a colon follows, including qualified forms
+# such as System.Exception. The colon keeps "Internal Server Error" from
+# looking like a class name. Lowercase words such as "error" and
+# "connection refused" do not match.
 _EXCEPTION_RE = re.compile(
-    r"\b((?:[A-Za-z_][\w]*\.)*[A-Z][A-Za-z0-9_]*(?:Error|Exception|Fault))\b"
+    r"\b("
+    r"(?:[A-Za-z_][\w]*\.)+(?:[A-Z][A-Za-z0-9_]*)?(?:Error|Exception|Fault)"
+    r"|"
+    r"(?:Error|Exception|Fault)(?=\s*:)"
+    r"|"
+    r"[A-Z][A-Za-z0-9_]+(?:Error|Exception|Fault)"
+    r")\b"
 )
 
 # A 5xx status named as HTTP, a status code, or a bare code plus the
