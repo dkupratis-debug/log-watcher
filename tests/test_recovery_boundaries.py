@@ -1,13 +1,16 @@
 """Recover from temporary read denial and bounded JSON-decoder rejections."""
 
+import json
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from logwatcher import parser
 from logwatcher.__main__ import main
 from logwatcher.follow import FileTail, follow_path
 from logwatcher.parser import ParseError, parse_log
@@ -157,10 +160,23 @@ def test_native_windows_sharing_lock_does_not_repeat_an_alert(tmp_path: Path) ->
 
 
 @pytest.fixture(params=["integer", "nesting"])
-def decoder_rejected_line(request: pytest.FixtureRequest) -> Iterator[str]:
+def decoder_rejected_line(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[str]:
     if request.param == "nesting":
-        nested = "[" * 3000 + "0" + "]" * 3000
-        yield '{"ts":"2026-12-26T16:00:00Z","level":"ERROR","extra":' + nested + "}"
+        line = '{"ts":"2026-12-26T16:00:00Z","level":"ERROR","extra":"fixture"}'
+
+        def reject_designated_line(text: str):
+            if text == line:
+                raise RecursionError("fictional decoder nesting limit")
+            return json.loads(text)
+
+        # Decoder nesting limits differ by interpreter. Inject only this error
+        # path; keep the real parser, scan and follow behavior under test.
+        monkeypatch.setattr(
+            parser, "json", SimpleNamespace(loads=reject_designated_line)
+        )
+        yield line
         return
     previous = sys.get_int_max_str_digits()
     # Exercise the interpreter's guard at its supported minimum, then restore it.
@@ -170,6 +186,21 @@ def decoder_rejected_line(request: pytest.FixtureRequest) -> Iterator[str]:
         yield '{"ts":"2026-12-26T16:00:00Z","level":"ERROR","extra":' + "9" * 641 + "}"
     finally:
         sys.set_int_max_str_digits(previous)
+
+
+def test_real_nested_json_follows_the_interpreters_decoder_result() -> None:
+    nested = "[" * 3000 + "0" + "]" * 3000
+    line = '{"ts":"2026-12-26T16:00:00Z","level":"ERROR","extra":' + nested + "}"
+    try:
+        json.loads(line)
+    except RecursionError:
+        expected_skipped = 1
+    else:
+        expected_skipped = 0
+    parsed = parse_log([line, VALID])
+    assert parsed.skipped == expected_skipped
+    assert len(parsed.records) == 2 - expected_skipped
+    assert parsed.records[-1].message == "fictional job failed"
 
 
 def test_decoder_rejection_skips_one_line_and_keeps_the_next_record(
