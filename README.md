@@ -77,6 +77,8 @@ A line can have one of three shapes:
 
 `ERROR`, `FATAL`, and `CRITICAL` are errors. `WARN` and `WARNING` are warnings. Any other level is context. Level matching is case-insensitive. Blank lines are ignored and are not counted as skipped. Any other non-blank line that matches none of the shapes is skipped. When the source has non-blank lines and none of them match, `parse_log` raises `ParseError`. An empty file is a successful empty result.
 
+JSON lines rejected by Python's integer digit or nesting limits are also skipped, including oversized numbers in unused fields. The interpreter limits stay enabled. A later valid line is still processed by scan and follow; a scan containing only rejected lines retains exit code 2.
+
 A timestamp written without a timezone is a naive datetime. Spike detection reads that clock time as UTC.
 
 ### Detect a spike
@@ -149,6 +151,8 @@ Commands and their output are in [Example output](#example-output).
 `logwatcher follow FILE` watches a file that is still being written. `-f` and `--follow` do the same thing, including `logwatcher scan --follow FILE`. Follow starts at the end of the file unless `--from-start` is passed. Each new error line is printed when its newline arrives. A spike is printed when the clock reaches the end of that window, and a repeated type is printed once, when its closed windows qualify. If the file shrinks, or the path comes to point at a different file, follow reads the new contents instead of stopping. Ctrl-C and SIGTERM exit 0. `--interval SECONDS` is the pause between reads. The default is 0.5. The first time an error pattern appears, follow also prints a `new_pattern` line.
 
 On Windows, an open file can block replacement. Follow keeps the read offset, the file identity, and any partial line in memory, and it closes the file handle after each poll so a rotation can replace the log. That behavior is [PR #14](https://github.com/dkupratis-debug/log-watcher/pull/14).
+
+If a later poll is temporarily denied access, follow retains that state and retries on its next normal poll. Unlocking the same file does not replay old alerts or discard a partial UTF-8 line. A real replacement or truncation still starts a new stream. An unreadable first open remains an explicit error. [Recovery tests](tests/test_recovery_boundaries.py) include an actual Windows sharing lock, plus portable input and file-change cases.
 
 ## Example output
 

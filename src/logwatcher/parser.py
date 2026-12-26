@@ -255,7 +255,10 @@ def _parse_json(text: str, raw: str) -> LogRecord | None:
     """Parse one JSON Lines object, or return None when it does not match."""
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # JSONDecodeError is a ValueError. The decoder also raises ValueError
+        # when an integer exceeds Python's digit limit. Excessive nesting can
+        # raise RecursionError. Keep both safeguards and skip this line.
         return None
     if not isinstance(payload, dict):
         return None

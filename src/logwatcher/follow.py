@@ -95,7 +95,9 @@ class FileTail:
         except PermissionError as exc:
             if not self._saw_file:
                 raise PermissionError(f"Cannot read log file: {self.path}") from exc
-            self.close()
+            # A temporary sharing restriction says nothing about the contents.
+            # Keep the offset, decoder and partial line; the next successful
+            # _sync still detects a real replacement, rewrite or truncation.
             return []
 
         # Windows can deny replacements while a file is open. Keep the stream
